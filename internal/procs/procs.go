@@ -353,10 +353,26 @@ type Handle struct {
 	done   chan struct{}
 	mu     sync.Mutex
 	status *os.ProcessState
+
+	// pidMu orders HoldPid against reaping; reaped is set (under the write
+	// lock) before the process is reaped and its pid freed.
+	pidMu  sync.RWMutex
+	reaped bool
+}
+
+// StartOptions adjusts how Start supervises a process.
+type StartOptions struct {
+	// BeforeReap runs once the process has exited but before it is reaped, so
+	// it is still a zombie and its pid cannot be reused. Keep it short: Done
+	// waits for it.
+	BeforeReap func()
 }
 
 // Start runs cmd in a new session (its own process group) and reaps it.
-func Start(cmd *exec.Cmd) (*Handle, error) {
+func Start(cmd *exec.Cmd) (*Handle, error) { return StartWithOptions(cmd, StartOptions{}) }
+
+// StartWithOptions is Start with options.
+func StartWithOptions(cmd *exec.Cmd, options StartOptions) (*Handle, error) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
@@ -366,6 +382,15 @@ func Start(cmd *exec.Cmd) (*Handle, error) {
 	}
 	h := &Handle{cmd: cmd, done: make(chan struct{})}
 	go func() {
+		// Nothing else in the Hub reaps children (SIGCHLD keeps its default and
+		// nothing waits on -1), so until cmd.Wait below the pid stays reserved.
+		waitExitedWithoutReaping(cmd.Process.Pid)
+		if options.BeforeReap != nil {
+			options.BeforeReap()
+		}
+		h.pidMu.Lock()
+		h.reaped = true
+		h.pidMu.Unlock()
 		_ = cmd.Wait()
 		h.mu.Lock()
 		h.status = cmd.ProcessState
@@ -377,6 +402,21 @@ func Start(cmd *exec.Cmd) (*Handle, error) {
 
 // Pid is the process (and process group) ID.
 func (h *Handle) Pid() int { return h.cmd.Process.Pid }
+
+// HoldPid keeps the process from being reaped, so its pid names this process
+// (running or a zombie) and no other until ReleasePid. It returns false, holding
+// nothing, once reaping has begun. Holds must be short; reaping waits for them.
+func (h *Handle) HoldPid() bool {
+	h.pidMu.RLock()
+	if h.reaped {
+		h.pidMu.RUnlock()
+		return false
+	}
+	return true
+}
+
+// ReleasePid ends a successful HoldPid.
+func (h *Handle) ReleasePid() { h.pidMu.RUnlock() }
 
 // Done closes when the process has exited and been reaped.
 func (h *Handle) Done() <-chan struct{} { return h.done }

@@ -15,19 +15,24 @@ const shmDest = 0o1000
 // checking that creatorPid created it. The kernel frees it once the last
 // process attached to it (Xvfb, voxl, briefly the Hub) detaches or exits.
 //
-// Why this cannot remove another process's segment:
-//   - shmid comes from that Xvfb's private stderr pipe, not from a pid lookup,
-//     so a reused Xvfb pid alone names nothing. (os/exec reaps the process
-//     before it drains stderr, so the pid may already be free here.)
-//   - The kernel checks the full id, slot plus sequence number, on every call;
-//     a destroyed segment's id fails with EINVAL and is not handed out again
-//     until that slot's sequence wraps (about 2^16 reuses of the slot).
-//   - Attaching first pins the segment: an attached segment is never
-//     destroyed, so IPC_STAT, the creator check and IPC_RMID below all act on
-//     the same segment. Without the pin a destroy and reallocation between
-//     IPC_STAT and IPC_RMID could slip in.
-//   - The creator must be creatorPid. Pinning a stranger would need both the
-//     exact id and the Xvfb pid to be reused within this call.
+// The caller must hold creatorPid unreaped (procs.Handle.HoldPid) for the whole
+// call. Then this cannot remove a segment Xvfb did not create, however ids and
+// pids are reused:
+//
+//  1. Attaching pins the segment S that has id shmid now: an attached segment
+//     is never destroyed, so IPC_STAT, the creator check and IPC_RMID all act
+//     on S, and the kernel rejects any other segment's id.
+//  2. S's creator pid is recorded by the kernel when S is created and never
+//     changes. The check requires it to equal creatorPid.
+//  3. Suppose S was not created by Xvfb. Xvfb has held creatorPid from its
+//     fork until now (it is unreaped), so no other process could create S
+//     under that pid in that time. S must then predate Xvfb, created by an
+//     earlier holder of that pid number. But Xvfb's own segment had id shmid
+//     while S already existed, live ids are unique, and a segment's id never
+//     changes, so S cannot have id shmid. Contradiction.
+//
+// Hence S is Xvfb's, whatever happened to Xvfb's segment and its id meanwhile.
+// Children Xvfb forks have their own pids and fail the check.
 func releaseXvfbFramebuffer(shmid, creatorPid int) error {
 	pin, err := unix.SysvShmAttach(shmid, 0, unix.SHM_RDONLY)
 	if err != nil {

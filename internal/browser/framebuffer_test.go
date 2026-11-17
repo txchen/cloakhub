@@ -19,11 +19,15 @@ func TestFramebufferWatcherReleasesAnnouncedSegments(t *testing.T) {
 	var out bytes.Buffer
 	type call struct{ shmid, pid int }
 	var calls []call
+	proc := &fakeXvfb{pid: 321}
 	w := newFramebufferWatcher(&out, func(shmid, pid int) error {
+		if !proc.held {
+			t.Error("released without holding the Xvfb pid")
+		}
 		calls = append(calls, call{shmid, pid})
 		return nil
 	})
-	w.started(321)
+	w.started(proc)
 	// Chunks split mid-line, unrelated output and a lookalike must not confuse it.
 	for _, chunk := range []string{"_XSERVTransmkdir: Owner of /tmp/.X11-unix should be set to root\nscr", "een 0 shm", "id 98307\nnot screen 1 shmid 5\n", "screen 1 shmid 7\n"} {
 		if n, err := w.Write([]byte(chunk)); n != len(chunk) || err != nil {
@@ -43,13 +47,36 @@ func TestFramebufferWatcherReleasesAnnouncedSegments(t *testing.T) {
 	}
 }
 
-func TestFramebufferWatcherSkipsReleaseWithoutProcess(t *testing.T) {
+// fakeXvfb stands in for a procs.Handle.
+type fakeXvfb struct {
+	pid          int
+	reaped, held bool
+}
+
+func (f *fakeXvfb) Pid() int { return f.pid }
+func (f *fakeXvfb) HoldPid() bool {
+	if f.reaped {
+		return false
+	}
+	f.held = true
+	return true
+}
+func (f *fakeXvfb) ReleasePid() { f.held = false }
+
+func TestFramebufferWatcherSkipsReleaseWithoutHeldPid(t *testing.T) {
 	released := false
 	w := newFramebufferWatcher(nil, func(int, int) error { released = true; return nil })
-	w.started(0)
 	w.Write([]byte("screen 0 shmid 1\n"))
+	// Once Xvfb is reaped its pid may belong to another process.
+	w.started(&fakeXvfb{pid: 9, reaped: true})
+	w.Write([]byte("screen 0 shmid 2\n"))
 	if released {
-		t.Error("released a segment without a known Xvfb pid")
+		t.Error("released a segment without holding the Xvfb pid")
+	}
+	select {
+	case <-w.screen0:
+	default:
+		t.Error("startup must not wait for an announcement that was skipped")
 	}
 }
 

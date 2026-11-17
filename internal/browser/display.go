@@ -116,15 +116,21 @@ func (d *VoxlDisplayRuntime) Start(command DisplayCommand) (ProcessHandle, error
 	framebuffer := newFramebufferWatcher(os.Stderr, release)
 	cmd := d.command(d.XvfbBin, XvfbArgs(command)...)
 	cmd.Env = d.Owned.Env(command.ProfileID, nil)
-	cmd.Stderr = framebuffer
-	// Stop waiting for stderr shortly after Xvfb exits even if a child kept it open.
-	cmd.WaitDelay = 2 * time.Second
-	xvfb, err := procs.Start(cmd)
+	// A pipe of our own, not os/exec's copier: we see EOF, and reaping can wait
+	// for it (BeforeReap) so announcements are handled while Xvfb's pid is held.
+	stderrRead, stderrWrite, err := os.Pipe()
 	if err != nil {
-		framebuffer.started(0)
 		return nil, err
 	}
-	framebuffer.started(xvfb.Pid())
+	cmd.Stderr = stderrWrite
+	xvfb, err := procs.StartWithOptions(cmd, procs.StartOptions{BeforeReap: framebuffer.beforeReap})
+	stderrWrite.Close()
+	if err != nil {
+		stderrRead.Close()
+		return nil, err
+	}
+	framebuffer.started(xvfb)
+	go framebuffer.run(stderrRead)
 	display := &liveDisplay{command: command, xvfb: xvfb, restarted: map[*procs.Handle]bool{}}
 	handle := &displayHandle{display: display, onStop: func() {
 		d.mu.Lock()

@@ -4,7 +4,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -90,4 +93,55 @@ func TestResourceUsageSumsProcessGroups(t *testing.T) {
 		t.Logf("exit code %d", code)
 	}
 	_ = syscall.Kill(-handle.Pid(), syscall.SIGKILL)
+}
+
+func processState(pid int) string {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return "gone"
+	}
+	text := string(raw)
+	return strings.Fields(text[strings.LastIndex(text, ")")+1:])[0]
+}
+
+// An exited process stays an unreaped zombie, its pid reserved, while
+// BeforeReap runs and while any HoldPid is outstanding.
+func TestHoldPidKeepsExitedProcessUnreaped(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs waitid(WNOWAIT)")
+	}
+	gate := make(chan struct{})
+	entered := make(chan struct{})
+	handle, err := StartWithOptions(exec.Command("true"), StartOptions{BeforeReap: func() {
+		close(entered)
+		<-gate
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := handle.Pid()
+	<-entered
+	if state := processState(pid); state != "Z" {
+		t.Fatalf("before reap: state %s, want zombie", state)
+	}
+	if !handle.HoldPid() {
+		t.Fatal("hold refused before reaping")
+	}
+	close(gate)
+	time.Sleep(200 * time.Millisecond)
+	if state := processState(pid); state != "Z" || handle.Exited() {
+		t.Fatalf("reaped while held: state %s exited %v", state, handle.Exited())
+	}
+	handle.ReleasePid()
+	select {
+	case <-handle.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("not reaped after release")
+	}
+	if handle.HoldPid() {
+		t.Error("hold granted after reaping")
+	}
+	if state := processState(pid); state == "Z" {
+		t.Error("still a zombie after Done")
+	}
 }

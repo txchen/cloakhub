@@ -26,40 +26,77 @@ import (
 // so voxl still captures from it directly. The kernel frees it once Xvfb and
 // voxl have both detached, whether they stopped, were killed or crashed and
 // whether or not the Hub is still running.
+//
+// Ownership is established without relying on ids or pids being unlikely to
+// repeat; see releaseXvfbFramebuffer for the argument.
 
 // xvfbShmidLine matches Xvfb's "screen 0 shmid 12345" announcement.
 var xvfbShmidLine = regexp.MustCompile(`^screen (\d+) shmid (\d+)\s*$`)
 
-// framebufferWatcher forwards Xvfb's stderr and releases each framebuffer
-// segment Xvfb announces. The id comes from that Xvfb's own stderr pipe, and
-// release checks that the segment's creator pid is that Xvfb's pid, so a reused
-// pid or segment id never makes the Hub remove memory it does not own.
+// xvfbProcess is the part of *procs.Handle the watcher needs.
+type xvfbProcess interface {
+	Pid() int
+	HoldPid() bool
+	ReleasePid()
+}
+
+// framebufferWatcher reads Xvfb's stderr from a pipe only that Xvfb (and its
+// children) can write, forwards it, and releases each framebuffer segment Xvfb
+// announces while holding Xvfb unreaped, so Xvfb's pid names Xvfb alone.
 type framebufferWatcher struct {
 	out     io.Writer
 	release func(shmid, creatorPid int) error
-
-	ready chan struct{} // closed once pid is known (or start failed)
-	pid   int
+	proc    xvfbProcess
 
 	pending []byte
 
-	screen0     chan struct{} // closed once screen 0's segment was handled
+	screen0     chan struct{} // closed once screen 0's announcement was handled
 	screen0Once sync.Once
+	drained     chan struct{} // closed at stderr EOF
 }
 
 const maxPendingStderr = 64 * 1024
 
+// stderrDrainWait bounds how long reaping Xvfb waits for stderr EOF, which
+// normally comes at once; a child keeping the pipe open must not stall it.
+// Liveness only: past it, HoldPid still keeps a release and the reap apart.
+var stderrDrainWait = 2 * time.Second
+
 func newFramebufferWatcher(out io.Writer, release func(shmid, creatorPid int) error) *framebufferWatcher {
-	return &framebufferWatcher{out: out, release: release, ready: make(chan struct{}), screen0: make(chan struct{})}
+	return &framebufferWatcher{out: out, release: release, screen0: make(chan struct{}), drained: make(chan struct{})}
 }
 
-// started records the Xvfb pid; 0 means the process never started.
-func (w *framebufferWatcher) started(pid int) {
-	w.pid = pid
-	close(w.ready)
+// started records the Xvfb process; call it before any output is handled.
+func (w *framebufferWatcher) started(proc xvfbProcess) { w.proc = proc }
+
+// run consumes stderr until EOF.
+func (w *framebufferWatcher) run(stderr io.ReadCloser) {
+	defer close(w.drained)
+	defer stderr.Close()
+	buf := make([]byte, 4096)
+	for {
+		n, err := stderr.Read(buf)
+		if n > 0 {
+			w.Write(buf[:n])
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
-// Write is called by os/exec's single stderr copying goroutine.
+// beforeReap runs after Xvfb exited, while it is still a zombie: announcements
+// already written are handled under a valid pid hold before the pid is freed.
+func (w *framebufferWatcher) beforeReap() {
+	timer := time.NewTimer(stderrDrainWait)
+	defer timer.Stop()
+	select {
+	case <-w.drained:
+	case <-timer.C:
+	}
+}
+
+// Write splits output into lines; one goroutine calls it.
 func (w *framebufferWatcher) Write(p []byte) (int, error) {
 	if w.out != nil {
 		_, _ = w.out.Write(p)
@@ -89,14 +126,22 @@ func (w *framebufferWatcher) line(text string) {
 	if err1 != nil || err2 != nil {
 		return
 	}
-	<-w.ready
-	if w.pid > 0 {
-		if err := w.release(shmid, w.pid); err != nil {
-			log.Printf("Xvfb framebuffer shmid %d (pid %d) not released: %v", shmid, w.pid, err)
-		}
-	}
 	if screen == 0 {
-		w.screen0Once.Do(func() { close(w.screen0) })
+		defer w.screen0Once.Do(func() { close(w.screen0) })
+	}
+	if w.proc == nil {
+		return
+	}
+	pid := w.proc.Pid()
+	if !w.proc.HoldPid() {
+		// Reaped already, so pid may name another process now: leave the
+		// segment rather than risk removing someone else's.
+		log.Printf("Xvfb pid %d was reaped before framebuffer shmid %d could be verified; left in place", pid, shmid)
+		return
+	}
+	defer w.proc.ReleasePid()
+	if err := w.release(shmid, pid); err != nil {
+		log.Printf("Xvfb framebuffer shmid %d (pid %d) not released: %v", shmid, pid, err)
 	}
 }
 
@@ -109,7 +154,12 @@ func (w *framebufferWatcher) waitScreen0(xvfb *procs.Handle, timeout time.Durati
 	case <-w.screen0:
 		return true
 	case <-xvfb.Done():
-		return false
+		select {
+		case <-w.screen0:
+			return true
+		default:
+			return false
+		}
 	case <-timer.C:
 		return false
 	}
