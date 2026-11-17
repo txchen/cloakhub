@@ -26,7 +26,7 @@ func TestFramebufferWatcherReleasesAnnouncedSegments(t *testing.T) {
 		}
 		calls = append(calls, call{shmid, pid})
 		return nil
-	})
+	}, nil)
 	w.started(proc)
 	// Chunks split mid-line, unrelated output and a lookalike must not confuse it.
 	for _, chunk := range []string{"_XSERVTransmkdir: Owner of /tmp/.X11-unix should be set to root\nscr", "een 0 shm", "id 98307\nnot screen 1 shmid 5\n", "screen 1 shmid 7\n"} {
@@ -65,7 +65,7 @@ func (f *fakeXvfb) ReleasePid() { f.held = false }
 
 func TestFramebufferWatcherSkipsReleaseWithoutHeldPid(t *testing.T) {
 	released := false
-	w := newFramebufferWatcher(nil, func(int, int) error { released = true; return nil })
+	w := newFramebufferWatcher(nil, func(int, int) error { released = true; return nil }, nil)
 	w.Write([]byte("screen 0 shmid 1\n"))
 	// Once Xvfb is reaped its pid may belong to another process.
 	w.started(&fakeXvfb{pid: 9, reaped: true})

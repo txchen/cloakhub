@@ -2,6 +2,6 @@
 
 package procs
 
-// waitExitedWithoutReaping returns at once where waitid(WNOWAIT) is unavailable;
-// HoldPid then only orders against reaping without a zombie guarantee.
-func waitExitedWithoutReaping(int) {}
+// waitExitedWithoutReaping cannot observe an exit without reaping here; callers
+// skip BeforeReap and HoldPid fails from the start.
+func waitExitedWithoutReaping(int) bool { return false }

@@ -48,11 +48,12 @@ type framebufferWatcher struct {
 	release func(shmid, creatorPid int) error
 	proc    xvfbProcess
 
+	stderr  io.ReadCloser // nil in tests that feed Write directly
 	pending []byte
 
 	screen0     chan struct{} // closed once screen 0's announcement was handled
 	screen0Once sync.Once
-	drained     chan struct{} // closed at stderr EOF
+	drained     chan struct{} // closed when run returns
 }
 
 const maxPendingStderr = 64 * 1024
@@ -62,20 +63,22 @@ const maxPendingStderr = 64 * 1024
 // Liveness only: past it, HoldPid still keeps a release and the reap apart.
 var stderrDrainWait = 2 * time.Second
 
-func newFramebufferWatcher(out io.Writer, release func(shmid, creatorPid int) error) *framebufferWatcher {
-	return &framebufferWatcher{out: out, release: release, screen0: make(chan struct{}), drained: make(chan struct{})}
+// newFramebufferWatcher watches stderr, the read end of Xvfb's stderr pipe. It
+// is fixed here because beforeReap may run before started.
+func newFramebufferWatcher(out io.Writer, release func(shmid, creatorPid int) error, stderr io.ReadCloser) *framebufferWatcher {
+	return &framebufferWatcher{out: out, release: release, stderr: stderr, screen0: make(chan struct{}), drained: make(chan struct{})}
 }
 
 // started records the Xvfb process; call it before any output is handled.
 func (w *framebufferWatcher) started(proc xvfbProcess) { w.proc = proc }
 
-// run consumes stderr until EOF.
-func (w *framebufferWatcher) run(stderr io.ReadCloser) {
+// run consumes stderr until EOF or until beforeReap closes it.
+func (w *framebufferWatcher) run() {
 	defer close(w.drained)
-	defer stderr.Close()
+	defer w.stderr.Close()
 	buf := make([]byte, 4096)
 	for {
-		n, err := stderr.Read(buf)
+		n, err := w.stderr.Read(buf)
 		if n > 0 {
 			w.Write(buf[:n])
 		}
@@ -87,12 +90,17 @@ func (w *framebufferWatcher) run(stderr io.ReadCloser) {
 
 // beforeReap runs after Xvfb exited, while it is still a zombie: announcements
 // already written are handled under a valid pid hold before the pid is freed.
+// It returns within stderrDrainWait. If a descendant still holds the pipe
+// open, the read end is closed so run (and its fd) cannot outlive the display;
+// anything handled after that fails HoldPid and is left in place.
 func (w *framebufferWatcher) beforeReap() {
 	timer := time.NewTimer(stderrDrainWait)
 	defer timer.Stop()
 	select {
 	case <-w.drained:
 	case <-timer.C:
+		log.Printf("Xvfb stderr still open %s after exit; closing it", stderrDrainWait)
+		_ = w.stderr.Close() // unblocks the Read in run
 	}
 }
 
@@ -139,8 +147,11 @@ func (w *framebufferWatcher) line(text string) {
 		log.Printf("Xvfb pid %d was reaped before framebuffer shmid %d could be verified; left in place", pid, shmid)
 		return
 	}
-	defer w.proc.ReleasePid()
-	if err := w.release(shmid, pid); err != nil {
+	// Only the non-blocking shm syscalls run under the hold; logging, which can
+	// block on the Hub stderr, waits until it is released.
+	err := w.release(shmid, pid)
+	w.proc.ReleasePid()
+	if err != nil {
 		log.Printf("Xvfb framebuffer shmid %d (pid %d) not released: %v", shmid, pid, err)
 	}
 }

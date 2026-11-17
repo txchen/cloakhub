@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -143,5 +144,93 @@ func TestHoldPidKeepsExitedProcessUnreaped(t *testing.T) {
 	}
 	if state := processState(pid); state == "Z" {
 		t.Error("still a zombie after Done")
+	}
+}
+
+// waitid cannot watch a process that is not our child: the fail-safe branch.
+func TestWaitExitedWithoutReapingRejectsNonChildren(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux only")
+	}
+	done := make(chan bool, 1)
+	go func() { done <- waitExitedWithoutReaping(1) }()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Error("reported an exit for pid 1")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocked on a non-child")
+	}
+}
+
+// Many processes exiting while holds come and go: no deadlock, every process
+// reaped, no zombie left, and no hold ever granted after reaping began.
+func TestHoldPidUnderConcurrencyReapsEverything(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs waitid(WNOWAIT)")
+	}
+	const n = 40
+	handles := make([]*Handle, n)
+	for i := range handles {
+		h, err := StartWithOptions(exec.Command("sh", "-c", "sleep 0.0$((RANDOM % 9))"), StartOptions{BeforeReap: func() { time.Sleep(time.Millisecond) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		handles[i] = h
+	}
+	stop := make(chan struct{})
+	var violations, holds int64
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, h := range handles {
+		for range 3 {
+			wg.Add(1)
+			go func(h *Handle) {
+				defer wg.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					if h.HoldPid() {
+						state := processState(h.Pid())
+						mu.Lock()
+						holds++
+						if state == "gone" {
+							violations++
+						}
+						mu.Unlock()
+						time.Sleep(100 * time.Microsecond)
+						h.ReleasePid()
+					} else if h.HoldPid() {
+						t.Error("hold granted after a refusal")
+						h.ReleasePid()
+					}
+				}
+			}(h)
+		}
+	}
+	deadline := time.After(20 * time.Second)
+	for _, h := range handles {
+		select {
+		case <-h.Done():
+		case <-deadline:
+			t.Fatal("not reaped: deadlock or stall")
+		}
+	}
+	close(stop)
+	wg.Wait()
+	if violations != 0 {
+		t.Errorf("%d of %d holds saw a reaped process", violations, holds)
+	}
+	if holds == 0 {
+		t.Error("no holds exercised")
+	}
+	for _, h := range handles {
+		if state := processState(h.Pid()); state == "Z" {
+			t.Errorf("pid %d left a zombie", h.Pid())
+		}
 	}
 }

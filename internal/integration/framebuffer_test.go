@@ -226,4 +226,24 @@ func TestXvfbFramebufferIsFreedOnEveryExit(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	// Every exit path above reaped its processes.
+	if zombies := zombieChildren(); len(zombies) != 0 {
+		t.Errorf("unreaped children left: %v", zombies)
+	}
+}
+
+func zombieChildren() []string {
+	entries, _ := os.ReadDir("/proc")
+	var zombies []string
+	for _, entry := range entries {
+		raw, err := os.ReadFile("/proc/" + entry.Name() + "/status")
+		if err != nil {
+			continue
+		}
+		status := string(raw)
+		if strings.Contains(status, "\nState:\tZ") && strings.Contains(status, "\nPPid:\t"+strconv.Itoa(os.Getpid())+"\n") {
+			zombies = append(zombies, entry.Name())
+		}
+	}
+	return zombies
 }

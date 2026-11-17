@@ -72,12 +72,13 @@ type VoxlDisplayRuntime struct {
 }
 
 type liveDisplay struct {
-	mu        sync.Mutex
-	command   DisplayCommand
-	stopping  bool
-	xvfb      *procs.Handle
-	streamer  *procs.Handle
-	restarted map[*procs.Handle]bool
+	mu          sync.Mutex
+	command     DisplayCommand
+	stopping    bool
+	xvfb        *procs.Handle
+	framebuffer *framebufferWatcher // kept for tests
+	streamer    *procs.Handle
+	restarted   map[*procs.Handle]bool
 }
 
 const streamerRespawnDelay = time.Second
@@ -113,7 +114,6 @@ func (d *VoxlDisplayRuntime) Start(command DisplayCommand) (ProcessHandle, error
 	if release == nil {
 		release = releaseXvfbFramebuffer
 	}
-	framebuffer := newFramebufferWatcher(os.Stderr, release)
 	cmd := d.command(d.XvfbBin, XvfbArgs(command)...)
 	cmd.Env = d.Owned.Env(command.ProfileID, nil)
 	// A pipe of our own, not os/exec's copier: we see EOF, and reaping can wait
@@ -122,6 +122,7 @@ func (d *VoxlDisplayRuntime) Start(command DisplayCommand) (ProcessHandle, error
 	if err != nil {
 		return nil, err
 	}
+	framebuffer := newFramebufferWatcher(os.Stderr, release, stderrRead)
 	cmd.Stderr = stderrWrite
 	xvfb, err := procs.StartWithOptions(cmd, procs.StartOptions{BeforeReap: framebuffer.beforeReap})
 	stderrWrite.Close()
@@ -130,8 +131,8 @@ func (d *VoxlDisplayRuntime) Start(command DisplayCommand) (ProcessHandle, error
 		return nil, err
 	}
 	framebuffer.started(xvfb)
-	go framebuffer.run(stderrRead)
-	display := &liveDisplay{command: command, xvfb: xvfb, restarted: map[*procs.Handle]bool{}}
+	go framebuffer.run()
+	display := &liveDisplay{command: command, xvfb: xvfb, framebuffer: framebuffer, restarted: map[*procs.Handle]bool{}}
 	handle := &displayHandle{display: display, onStop: func() {
 		d.mu.Lock()
 		if d.live[command.ProfileID] == display {
