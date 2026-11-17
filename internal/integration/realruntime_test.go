@@ -53,6 +53,8 @@ type fixture struct {
 	events   *events.Log
 	server   *httptest.Server
 	clock    *clock
+	dataRoot string
+	bins     browser.DisplayBins
 }
 
 func newFixture(t *testing.T, requireDisplay bool) *fixture {
@@ -93,7 +95,7 @@ func newFixture(t *testing.T, requireDisplay bool) *fixture {
 	cfg := config.Config{DataRoot: dataRoot, Host: "127.0.0.1", MaxRunningInstances: 10}
 	server := httptest.NewServer(web.New(cfg, web.Services{Events: eventLog, Viewer: settings, Runtime: runtime,
 		Gateway: gateway, Relay: relay, Profiles: profiles, Owned: owned}))
-	f := &fixture{t: t, runtime: runtime, profiles: profiles, repo: repo, events: eventLog, server: server, clock: c}
+	f := &fixture{t: t, runtime: runtime, profiles: profiles, repo: repo, events: eventLog, server: server, clock: c, dataRoot: dataRoot, bins: bins}
 	t.Cleanup(func() {
 		server.Close()
 		runtime.Shutdown()

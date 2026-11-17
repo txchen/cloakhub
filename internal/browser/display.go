@@ -63,6 +63,9 @@ type VoxlDisplayRuntime struct {
 	Command func(name string, args ...string) *exec.Cmd
 	// WaitForDisplay waits for Xvfb to accept connections; tests replace it.
 	WaitForDisplay func(displayNumber int, xvfb *procs.Handle) error
+	// ReleaseFramebuffer marks Xvfb's -shmem segment for removal once its creator
+	// is verified; tests replace it. See framebuffer.go.
+	ReleaseFramebuffer func(shmid, creatorPid int) error
 
 	mu   sync.Mutex
 	live map[string]*liveDisplay
@@ -78,6 +81,10 @@ type liveDisplay struct {
 }
 
 const streamerRespawnDelay = time.Second
+
+// framebufferWait bounds how long startup waits for Xvfb to announce its
+// framebuffer after its socket appears; X servers create the socket first.
+const framebufferWait = 5 * time.Second
 
 func (d *VoxlDisplayRuntime) xRoot() string {
 	if d.XRoot == "" {
@@ -102,13 +109,22 @@ func (d *VoxlDisplayRuntime) Start(command DisplayCommand) (ProcessHandle, error
 	if err := clearStaleDisplay(d.xRoot(), command.DisplayNumber); err != nil {
 		return nil, err
 	}
+	release := d.ReleaseFramebuffer
+	if release == nil {
+		release = releaseXvfbFramebuffer
+	}
+	framebuffer := newFramebufferWatcher(os.Stderr, release)
 	cmd := d.command(d.XvfbBin, XvfbArgs(command)...)
 	cmd.Env = d.Owned.Env(command.ProfileID, nil)
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = framebuffer
+	// Stop waiting for stderr shortly after Xvfb exits even if a child kept it open.
+	cmd.WaitDelay = 2 * time.Second
 	xvfb, err := procs.Start(cmd)
 	if err != nil {
+		framebuffer.started(0)
 		return nil, err
 	}
+	framebuffer.started(xvfb.Pid())
 	display := &liveDisplay{command: command, xvfb: xvfb, restarted: map[*procs.Handle]bool{}}
 	handle := &displayHandle{display: display, onStop: func() {
 		d.mu.Lock()
@@ -126,7 +142,18 @@ func (d *VoxlDisplayRuntime) Start(command DisplayCommand) (ProcessHandle, error
 	}
 	wait := d.WaitForDisplay
 	if wait == nil {
-		wait = func(n int, x *procs.Handle) error { return waitForXSocket(d.xRoot(), n, x) }
+		wait = func(n int, x *procs.Handle) error {
+			if err := waitForXSocket(d.xRoot(), n, x); err != nil {
+				return err
+			}
+			// Start voxl after the framebuffer is marked, so a failure below (or a
+			// crash anywhere later) cannot leave it behind. A late announcement is
+			// still released by the watcher.
+			if !framebuffer.waitScreen0(x, framebufferWait) && !x.Exited() {
+				log.Printf("Xvfb :%d did not announce its framebuffer within %s", n, framebufferWait)
+			}
+			return nil
+		}
 	}
 	if err := wait(command.DisplayNumber, xvfb); err != nil {
 		return fail(err)

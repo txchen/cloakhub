@@ -63,6 +63,9 @@ func helperProcess(t *testing.T, mode string) func(string, ...string) *exec.Cmd 
 	}
 }
 
+// helperShmid is the framebuffer id the stand-in Xvfb announces.
+const helperShmid = 4242
+
 func TestHelperProcess(t *testing.T) {
 	if os.Getenv("CLOAKHUB_HELPER_PROCESS") != "1" {
 		return
@@ -70,6 +73,9 @@ func TestHelperProcess(t *testing.T) {
 	mode := os.Args[len(os.Args)-1]
 	switch mode {
 	case "sleep":
+		time.Sleep(time.Minute)
+	case "xvfb":
+		fmt.Fprintf(os.Stderr, "screen 0 shmid %d\n", helperShmid)
 		time.Sleep(time.Minute)
 	}
 	os.Exit(0)
