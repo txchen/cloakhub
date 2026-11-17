@@ -47,6 +47,7 @@ func TestCleanupStopsMarkedProcessesAndIgnoresReusedPids(t *testing.T) {
 	// Pid files from another PID namespace can name unrelated processes, or the Hub.
 	registry.WritePid("stale", Display, bystanderHandle.Pid())
 	registry.WritePid("hub", Browser, os.Getpid())
+	waitForMarker(t, ownedHandle.Pid(), dataRoot, "work")
 
 	if ids := registry.OwnedProfileIDs(nil); !slices.Contains(ids, "work") {
 		t.Errorf("owned ids %v", ids)
@@ -76,6 +77,7 @@ func TestResourceUsageSumsProcessGroups(t *testing.T) {
 	}
 	defer handle.Kill()
 	registry.WritePid("work", Browser, handle.Pid())
+	waitForMarker(t, handle.Pid(), dataRoot, "work")
 	time.Sleep(100 * time.Millisecond)
 	usage := registry.ResourceUsageByProfile([]string{"work", "idle"})
 	if usage["work"].OwnedProcessCount < 2 || usage["work"].RSSBytes == nil || *usage["work"].RSSBytes <= 0 {
@@ -94,6 +96,21 @@ func TestResourceUsageSumsProcessGroups(t *testing.T) {
 		t.Logf("exit code %d", code)
 	}
 	_ = syscall.Kill(-handle.Pid(), syscall.SIGKILL)
+}
+
+// waitForMarker waits until exec has published the process environment:
+// Start returns once the kernel closes the close-on-exec pipe, slightly before
+// /proc/<pid>/environ shows the new program's environment. Cleanup targets
+// processes from earlier runs, so it never meets this window in the Hub.
+func waitForMarker(t *testing.T, pid int, dataRoot, profileID string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !HasMarker(environ(pid), dataRoot, profileID) {
+		if time.Now().After(deadline) {
+			t.Fatalf("pid %d never showed its ownership marker", pid)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func processState(pid int) string {
