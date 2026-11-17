@@ -53,7 +53,7 @@ image build is required. Create a deployment directory and save this as `compose
 ```yaml
 services:
   cloakhub:
-    image: ghcr.io/txchen/cloakhub:1.2.0
+    image: ghcr.io/txchen/cloakhub:1.2.1
     restart: unless-stopped
     shm_size: 2gb
     environment:
@@ -127,7 +127,7 @@ Alternatives with a certificate browsers trust without a warning:
 
 ### What the image contains
 
-Version `1.2.0` bakes the license-free CloakBrowser **156.0.8078.47.1** build from the
+Version `1.2.1` bakes the license-free CloakBrowser **156.0.8078.47.1** build from the
 [patched release](https://github.com/txchen/cloakhub/releases/tag/cloakbrowser-156.0.8078.47.1-patched)
 for amd64 and arm64, verified by SHA-256 at build time. CloakHub treats the browser as
 unrestricted: it needs no license key, never contacts a license service, and never
@@ -149,12 +149,18 @@ for the bundled fonts and building your own image.
 Upgrading from 0.9: the standard and free images are now one image. Remove the
 `secrets/cloakbrowser-keys` mount and every `CLOAKHUB_LICENSE_*` setting from your
 Compose file (they are ignored, with a startup warning), change the image to
-`ghcr.io/txchen/cloakhub:1.2.0`, and keep `./data`. A `license-homes` directory left in
+`ghcr.io/txchen/cloakhub:1.2.1`, and keep `./data`. A `license-homes` directory left in
 `./data` by earlier releases is no longer used and can be deleted.
 
-Upgrading from 1.0 or 1.1: change the image tag to `1.2.0` and publish port 7789 to
+Upgrading from 1.0 or 1.1: change the image tag to `1.2.1` and publish port 7789 to
 use the built-in HTTPS; nothing else changes. Since 1.1 the Hub is a Go binary using the
 same data directory, routes and settings.
+
+Upgrading from 1.2.0: change the image tag to `1.2.1`. Earlier releases left each
+headed instance's Xvfb framebuffer (several MB of System V shared memory, invisible in
+`/dev/shm`) behind when it stopped, so long-running hosts slowly ran out of memory.
+1.2.1 frees it whenever a display exits. Recreating the container also frees what
+earlier releases leaked.
 
 ## Prepare a browser profile
 
@@ -450,7 +456,7 @@ referenced by `compose.yml` are picked up from `.env`.
 | `CLOAKHUB_TLS_HOSTS` | Extra comma-separated names or addresses for a generated certificate |
 | `CLOAKHUB_VOXL_LOG` | `warn`; log level for the viewer stream (`info`, `debug`) |
 
-Pin a full image tag such as `1.2.0` for predictable upgrades. The `1.2` alias follows
+Pin a full image tag such as `1.2.1` for predictable upgrades. The `1.2` alias follows
 patch releases; `latest` follows releases, and `master` / `sha-*` are development tags.
 Browser builds stay pinned until you change the selected build or image.
 

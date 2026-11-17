@@ -1,6 +1,6 @@
 services:
   cloakhub:
-    image: ghcr.io/txchen/cloakhub:1.2.0
+    image: ghcr.io/txchen/cloakhub:1.2.1
     restart: unless-stopped
     shm_size: 2gb
     environment:
