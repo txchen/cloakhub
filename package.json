@@ -1,6 +1,7 @@
 {
   "name": "cloakhub",
   "version": "1.2.1",
+  "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "type": "module",
   "scripts": {

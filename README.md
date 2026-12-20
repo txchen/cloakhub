@@ -1,5 +1,8 @@
 # CloakHub
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+[![declauded](https://raw.githubusercontent.com/delip/declauded/main/declauded.svg)](https://github.com/delip/declauded)
+
 Run persistent browsers on your own server and let agents use them from another machine.
 CloakHub manages [CloakBrowser](https://github.com/CloakHQ/CloakBrowser) profiles with
 saved logins, a live browser viewer, and remote automation. Idle browsers stop to free
@@ -477,3 +480,7 @@ for rollback; do not assume older browsers can read profiles upgraded by newer b
 - [Development and tests](docs/development.md)
 - [Reusable browser version evaluation suite](docs/browser-evaluation.md)
 - [All documentation](docs/README.md), including architecture decisions and dated research
+
+## License
+
+Licensed under [MITNC-1.0](LICENSE) (`LicenseRef-MITNC-1.0`).
