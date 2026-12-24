@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { createExecutor } from '../skills/cloakhub-browser/scripts/session.mjs';
+import { createExecutor, parseSessionStartArgs } from '../skills/cloakhub-browser/scripts/session.mjs';
 test('session preserves explicit state, bounds output, and redacts credentials', async () => {
   const execute = createExecutor({}, 'secret-value');
   expect((await execute('state.n = 40; state.add = n => n + 2;')).ok).toBe(true);
@@ -106,4 +106,19 @@ test('saved checkpoint functions bind automatic progress to each current executi
   expect((await executor('await state.run(2);')).ok).toBe(true);
   expect(executor.status().lastExecution.progress).toEqual({ completed: 2, total: 20 });
   expect(executor.status().recentExecutions[0].progress).toEqual({ completed: 1, total: 20 });
+});
+
+test('session start options default to humanized mode and support careful/off presets', () => {
+  expect(parseSessionStartArgs([])).toEqual({
+    alias: undefined, timeoutMs: 120_000, mode: 'default', humanize: true, humanPreset: 'default'
+  });
+  expect(parseSessionStartArgs(['--target', 'work', '--timeout-ms', '60000', '--humanize', 'careful'])).toEqual({
+    alias: 'work', timeoutMs: 60_000, mode: 'careful', humanize: true, humanPreset: 'careful'
+  });
+  expect(parseSessionStartArgs(['--humanize', 'off', '--target', 'work'])).toEqual({
+    alias: 'work', timeoutMs: 120_000, mode: 'off', humanize: false
+  });
+  expect(() => parseSessionStartArgs(['--humanize', 'invalid'])).toThrow('Invalid --humanize mode');
+  expect(() => parseSessionStartArgs(['--humanize', 'default', '--humanize', 'off'])).toThrow('session start');
+  expect(() => parseSessionStartArgs(['--timeout-ms', '500'])).toThrow('1000..600000');
 });

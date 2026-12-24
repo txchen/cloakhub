@@ -11,9 +11,9 @@ that token if protection is enabled. Admin access stays on the server/operator s
 
 Copy this entire `cloakhub-browser` directory into the agent's supported skills
 directory on the client, including `scripts/`, `references/`, `package.json`, and
-`package-lock.json`. Use Node 20+ and run
+`package-lock.json`. Use Node 22.12+ and run
 `npm ci --prefix /absolute/path/to/cloakhub-browser` once.
-Only `playwright-core` is installed; no browser download is required. Restart or
+Only `playwright-core` and `cloakbrowser` (plus `tar`) are installed; no browser download is required. Restart or
 reload the agent's skill discovery according to its client.
 
 ## Configure targets

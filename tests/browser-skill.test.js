@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { listTargets, readConfig, resolveTarget, safeError, withBrowser } from "../skills/cloakhub-browser/scripts/browser.mjs";
+import { listTargets, parseHumanizeMode, parseRunArgs, readConfig, resolveTarget, safeError, withBrowser } from "../skills/cloakhub-browser/scripts/browser.mjs";
 
 const roots = [];
 afterEach(async () => {
@@ -164,5 +164,81 @@ describe("CloakHub browser skill client", () => {
   test("redacts repeated raw and URL-encoded tokens from connection failures", () => {
     expect(safeError(new Error("Bearer secret/a at ?token=secret%2Fa secret/a"), "secret/a"))
       .toBe("Bearer *** at ?token=*** ***");
+  });
+
+  test("parses humanize modes and command flags cleanly", () => {
+    expect(parseHumanizeMode()).toEqual({ mode: "default", humanize: true, humanPreset: "default" });
+    expect(parseHumanizeMode("careful")).toEqual({ mode: "careful", humanize: true, humanPreset: "careful" });
+    expect(parseHumanizeMode("off")).toEqual({ mode: "off", humanize: false });
+    expect(() => parseHumanizeMode("fast")).toThrow('Invalid --humanize mode "fast"');
+
+    expect(parseRunArgs("run", [])).toEqual({ target: undefined, mode: "default", humanize: true, humanPreset: "default" });
+    expect(parseRunArgs("run", ["--humanize", "careful", "--target", "work"])).toEqual({
+      target: "work", mode: "careful", humanize: true, humanPreset: "careful"
+    });
+    expect(parseRunArgs("run", ["--target", "work", "--humanize", "off"])).toEqual({
+      target: "work", mode: "off", humanize: false
+    });
+    expect(parseRunArgs("check", ["--target", "work"])).toEqual({ target: "work", mode: "off", humanize: false });
+    expect(() => parseRunArgs("check", ["--humanize", "off"])).toThrow("Usage:");
+    expect(() => parseRunArgs("targets", ["--target", "work"])).toThrow("Usage:");
+    expect(() => parseRunArgs("run", ["--humanize", "default", "--humanize", "off"])).toThrow("Usage:");
+    expect(() => parseRunArgs("run", ["--humanize", "invalid"])).toThrow("Invalid --humanize mode");
+  });
+
+  test("applies humanizeBrowser only when enabled and still closes on humanize failure", async () => {
+    const target = await resolveTarget(await fixture(), "work", {});
+    const context = { setDefaultTimeout() {}, setDefaultNavigationTimeout() {} };
+    let closed = 0;
+    const browser = { contexts: () => [context], close: async () => { closed++; } };
+    const connect = async () => browser;
+    const calls = [];
+    const mockHumanize = async (b, opts) => { calls.push({ browser: b, opts }); };
+
+    await withBrowser(target, async () => {}, { connect, humanize: false, humanizeBrowser: mockHumanize });
+    expect(calls).toHaveLength(0);
+    expect(closed).toBe(1);
+
+    const events = [];
+    await withBrowser(
+      target,
+      async () => { events.push("action"); },
+      {
+        connect,
+        humanize: true,
+        humanPreset: "careful",
+        humanizeBrowser: async (b, opts) => { events.push("humanize"); calls.push({ browser: b, opts }); }
+      }
+    );
+    expect(events).toEqual(["humanize", "action"]);
+    expect(calls).toEqual([{ browser, opts: { humanize: true, humanPreset: "careful" } }]);
+    expect(closed).toBe(2);
+
+    const boom = new Error("humanize failed");
+    await expect(withBrowser(target, async () => {}, {
+      connect,
+      humanize: true,
+      humanizeBrowser: async () => { throw boom; }
+    })).rejects.toThrow("humanize failed");
+    expect(boom.phase).toBeUndefined();
+    expect(closed).toBe(3);
+  });
+
+  test("CLI rejects invalid --humanize mode before reading config or connecting", () => {
+    const script = resolve(import.meta.dir, "../skills/cloakhub-browser/scripts/browser.mjs");
+    const proc = Bun.spawnSync(["node", script, "run", "--humanize", "invalid"], {
+      env: { ...process.env, CLOAKHUB_CLIENT_CONFIG: "/nonexistent/client.json" }
+    });
+    expect(proc.exitCode).toBe(1);
+    expect(proc.stderr.toString()).toContain('Invalid --humanize mode "invalid"');
+  });
+
+  test("skill manifest and lockfile pin cloakbrowser alongside playwright-core", async () => {
+    const pkg = await Bun.file(resolve(import.meta.dir, "../skills/cloakhub-browser/package.json")).json();
+    const lock = await Bun.file(resolve(import.meta.dir, "../skills/cloakhub-browser/package-lock.json")).json();
+    expect(pkg.dependencies.cloakbrowser).toBe("0.8.1");
+    expect(pkg.dependencies["playwright-core"]).toBe("1.63.0");
+    expect(lock.packages["node_modules/cloakbrowser"].version).toBe("0.8.1");
+    expect(lock.packages["node_modules/playwright-core"].version).toBe("1.63.0");
   });
 });

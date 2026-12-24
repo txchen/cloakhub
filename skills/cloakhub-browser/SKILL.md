@@ -5,7 +5,7 @@ description: Operate a remote CloakHub browser using its persistent login profil
 
 # CloakHub browser
 
-Use the bundled `scripts/browser.mjs` with Node 20+. Resolve its absolute path from
+Use the bundled `scripts/browser.mjs` with Node 22.12+. Resolve its absolute path from
 this installed skill directory; it works from any working directory. One-shot `run` connects
 to the remote browser, runs an async Playwright script, and disconnects in `finally`.
 Task sessions retain that connection and explicit JavaScript state across rounds.
@@ -73,14 +73,25 @@ Use a user-owned tab only when the task calls for it. Multiple clients share the
 profile: a target alias is not a task lock or an isolated browser context. When work is
 split across subagents, hand each one its target alias, tab ID, label, and account context.
 
-**With the current headed, `noDefaults: true` connection, use the foreground tab for rendering-dependent work.** `tabs()` reports it as `visible`. Many steps
-work in a background tab: navigation, `observe`, `captureResponses`, `fill`, typing,
-`selectOption`, and screenshots. Bring the tab to the front only when a step needs rendering:
+**Humanized input is enabled by default for `run` and `session`** via CloakBrowser's
+`humanizeBrowser()` (`default` preset). It adds Bezier mouse movement, wheel scrolling,
+and realistic keystroke timing to supported Playwright actions on existing and new tabs;
+`check` stays un-humanized for fast diagnostics. Pass `--humanize careful` to `run` or
+`session start` on strict behavioral sites, or `--humanize off` for raw Playwright speed
+on read-only extraction. On strict sites, prefer humanized locator actions (`click`,
+`fill`, `pressSequentially`, `page.keyboard.type`, `selectOption`) on a foreground tab
+over instant `page.keyboard.insertText`, synthetic paste events, or direct DOM/selection
+hacks via `page.evaluate`.
 
-- `click`, `hover`, `check`, `dragTo`, and `scrollIntoViewIfNeeded` (they otherwise time out at
-  "waiting for element to be stable");
+**With the current headed, `noDefaults: true` connection, use the foreground tab for rendering-dependent work.** `tabs()` reports it as `visible`. Read-only steps
+work in a background tab: navigation, `observe`, `captureResponses`, and full-page
+screenshots. Bring the tab to the front before interactive or rendering-dependent steps:
+
+- `click`, `hover`, `check`, `dragTo`, `scrollIntoViewIfNeeded`, and (under default
+  humanization) `fill`, `pressSequentially`, and `selectOption` (they otherwise time out
+  at "waiting for element to be stable");
 - lazy loading, infinite scroll, animations, or a page that renders only while visible;
-- input on sites that watch for automation, since typing into a hidden page is a signal.
+- any input on sites that watch for automation, since typing into a hidden page is a signal.
 
 Call `await page.bringToFront()` right before such a step. It moves the viewer and every other
 client on the profile to this tab, and may pause rendering in their tabs, so keep foreground work

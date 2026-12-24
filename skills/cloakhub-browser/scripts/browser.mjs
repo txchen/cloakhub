@@ -9,10 +9,36 @@ import {
 import { checkpointBatch as executeCheckpointBatch, checkpointRead, checkpointPage } from "./checkpoint.mjs";
 import { appendLearning, formatLearnings, listLearnings, readLearnings, upsertLearning } from "./learnings.mjs";
 
-const usage = "Usage: node browser.mjs targets | check [--target ALIAS] | run [--target ALIAS] < script.js" +
-  " | learnings [DOMAIN [--query TEXT] [--max-chars N] [--all] | --append | --upsert ID < note.md] | session start [--target ALIAS] [--timeout-ms N] | session exec|status|end SOCKET";
+const usage = "Usage: node browser.mjs targets | check [--target ALIAS] | run [--target ALIAS] [--humanize default|careful|off] < script.js" +
+  " | learnings [DOMAIN [--query TEXT] [--max-chars N] [--all] | --append | --upsert ID < note.md] | session start [--target ALIAS] [--timeout-ms N] [--humanize default|careful|off] | session exec|status|end SOCKET";
 // Names available to run scripts, in parameter order.
 const SCRIPT_API = ["browser", "context", "tabs", "tab", "tabId", "observe", "expectChange", "captureResponses", "detectChallenge", "checkpointBatch", "checkpointRead", "checkpointPage"];
+export const HUMANIZE_MODES = ["default", "careful", "off"];
+
+export function parseHumanizeMode(value = "default") {
+  if (!HUMANIZE_MODES.includes(value)) {
+    throw new Error(`Invalid --humanize mode "${value}". Use one of: ${HUMANIZE_MODES.join(", ")}.`);
+  }
+  return value === "off"
+    ? { mode: "off", humanize: false }
+    : { mode: value, humanize: true, humanPreset: value };
+}
+
+export function parseRunArgs(command, args) {
+  const allowed = command === "run" ? ["--target", "--humanize"] : command === "check" ? ["--target"] : [];
+  let target;
+  let humanize = "default";
+  const seen = new Set();
+  for (let i = 0; i < args.length; i += 2) {
+    const name = args[i];
+    const value = args[i + 1];
+    if (!value || seen.has(name) || !allowed.includes(name)) throw new Error(usage);
+    seen.add(name);
+    if (name === "--target") target = value;
+    else humanize = value;
+  }
+  return { target, ...(command === "run" ? parseHumanizeMode(humanize) : { mode: "off", humanize: false }) };
+}
 
 function record(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -134,17 +160,25 @@ export async function diagnoseConnection(target, error, fetchImpl = fetch) {
   return `Diagnosis: server reported ${body.code} (HTTP ${response.status}, retryable=${Boolean(body.retryable)}): ${body.message ?? ""} ${action}`.trim();
 }
 
-export async function withBrowser(target, action, connect) {
-  if (!connect) {
+export async function withBrowser(target, action, options = {}) {
+  const { connect, humanize = false, humanPreset = "default", humanizeBrowser: applyHumanize } =
+    typeof options === "function" ? { connect: options } : options;
+  let connectFn = connect;
+  if (!connectFn) {
     let chromium;
     try { ({ chromium } = await import("playwright-core")); }
-    catch { throw new Error("Missing playwright-core. Run npm install inside the installed cloakhub-browser skill directory."); }
-    connect = chromium.connectOverCDP.bind(chromium);
+    catch { throw new Error("Missing playwright-core. Run npm ci inside the installed cloakhub-browser skill directory."); }
+    connectFn = chromium.connectOverCDP.bind(chromium);
+  }
+  let humanizeFn = applyHumanize;
+  if (humanize && !humanizeFn) {
+    try { ({ humanizeBrowser: humanizeFn } = await import("cloakbrowser")); }
+    catch { throw new Error("Missing cloakbrowser. Run npm ci inside the installed cloakhub-browser skill directory."); }
   }
   let browser;
   try {
     try {
-      browser = await connect(target.endpoint, {
+      browser = await connectFn(target.endpoint, {
         headers: target.token ? { Authorization: `Bearer ${target.token}` } : {},
         timeout: 60_000,
         noDefaults: true
@@ -157,6 +191,7 @@ export async function withBrowser(target, action, connect) {
     if (!context) throw new Error("The remote profile has no default browser context.");
     context.setDefaultTimeout(20_000);
     context.setDefaultNavigationTimeout(60_000);
+    if (humanize) await humanizeFn(browser, { humanize: true, humanPreset });
     const tabId = async (page) => {
       const session = await context.newCDPSession(page);
       try { return (await session.send("Target.getTargetInfo")).targetInfo.targetId; }
@@ -180,10 +215,10 @@ async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (command === "session") return (await import("./session.mjs")).sessionCommand(args);
   if (command === "learnings") return learningsCommand(args);
-  if (!["targets", "check", "run"].includes(command) ||
-      (args.length && (command === "targets" || args.length !== 2 || args[0] !== "--target" || !args[1]))) {
+  if (!["targets", "check", "run"].includes(command)) {
     throw new Error(usage);
   }
+  const parsed = parseRunArgs(command, args);
   const loaded = await readConfig();
   if (command === "targets") {
     console.log(JSON.stringify(listTargets(loaded.config), null, 2));
@@ -201,14 +236,14 @@ async function main() {
     const execute = new AsyncFunction(...SCRIPT_API, source);
     action = (api) => execute(...SCRIPT_API.map((name) => api[name]));
   }
-  const target = await resolveTarget(loaded, args[1]);
+  const target = await resolveTarget(loaded, parsed.target);
   let restore = () => {};
   try {
     await withBrowser(target, async (api) => {
       if (!action) return console.log(JSON.stringify({ ok: true, ...target.metadata }));
       restore = installOutputFilter([target.token]);
       try { return await action(api); } finally { restore(); }
-    });
+    }, { humanize: parsed.humanize, humanPreset: parsed.humanPreset });
   } catch (error) {
     restore();
     let message = error instanceof Error ? error.message : String(error);

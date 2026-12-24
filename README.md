@@ -215,7 +215,7 @@ browser caching works while routing is enabled.
 
 ## Install the agent skill
 
-On the **client machine**, install Node.js 20+ and run:
+On the **client machine**, install Node.js 22.12+ and run:
 
 ```sh
 npx skills add txchen/cloakhub --skill cloakhub-browser --global
@@ -232,8 +232,9 @@ npm ci --prefix "$HOME/.agents/skills/cloakhub-browser"
 If you choose copy mode or a different installation location, use the directory
 printed by the installer instead. Reload your agent's skills or restart its session.
 The [skills CLI](https://github.com/vercel-labs/skills#readme) installs the skill files;
-`npm ci` installs `playwright-core` without downloading a local browser. After a skill
-update, run `npm ci` in the installed directory again.
+`npm ci` installs `playwright-core` and `cloakbrowser` without downloading a local browser.
+`run` and `session` apply `humanizeBrowser()` automatically (`--humanize default|careful|off`).
+After a skill update, run `npm ci` in the installed directory again.
 
 ### Reuse state across browser rounds
 

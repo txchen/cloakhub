@@ -33,7 +33,7 @@ synchronous loop can block Playwright handling of CDP target events and stall ot
 clients on the same profile until that worker is terminated. Use separate profiles
 for independent concurrent tasks, and run CPU-heavy work outside the browser executor.
 
-`session status` returns `running`, `completedExecutions`, `executionTimeoutMs`,
+`session status` returns `running`, `humanize`, `completedExecutions`, `executionTimeoutMs`,
 `currentExecution` (ID, start/deadline and explicit progress), `lastExecution` and the last
 ten `recentExecutions` (ID, `ok`, duration, progress and bounded error/hint), plus `state`
 entries with `name` and `type`. These are execution outcomes, not independent business verification. It lists at
@@ -60,8 +60,10 @@ by status even while asynchronous work runs; report counts/phase names, not acco
 Synchronous code can block status until the watchdog terminates the worker.
 
 Sessions expire after five minutes without execution and default to a two-minute
-execution deadline. `session start --target work --timeout-ms 240000` selects a different
-budget (1000..600000 ms); client response waiting and the independent watchdog follow it.
+execution deadline and `--humanize default` (CloakBrowser's `humanizeBrowser()` applied
+once at startup across existing and new tabs). `session start --target work --timeout-ms 240000 --humanize careful`
+selects a different budget (1000..600000 ms) or humanize mode (`default`, `careful`, or `off`);
+client response waiting and the independent watchdog follow the timeout.
 Prefer [bounded batches](batch-work.md) and checkpoints before increasing this limit. `status` does not extend the lease. A disconnected browser ends
 the session; there is no automatic reconnect or command replay. On timeout or lost
 response, assume effects may have occurred: inspect the site through a new connection

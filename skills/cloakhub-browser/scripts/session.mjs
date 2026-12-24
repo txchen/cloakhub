@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readConfig, resolveTarget, withBrowser, safeError } from './browser.mjs';
+import { parseHumanizeMode, readConfig, resolveTarget, withBrowser, safeError } from './browser.mjs';
 import { errorHint, installOutputFilter } from './helpers.mjs';
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -137,21 +137,31 @@ export function request(socketPath, message, timeoutMs = 125_000) {
   });
 }
 
+export function parseSessionStartArgs(options) {
+  let alias;
+  let timeoutMs = 120_000;
+  let humanizeMode = 'default';
+  const seen = new Set();
+  for (let i = 0; i < options.length; i += 2) {
+    const name = options[i]; const value = options[i + 1];
+    if (!value || seen.has(name) || !['--target', '--timeout-ms', '--humanize'].includes(name)) {
+      throw new Error('session start [--target ALIAS] [--timeout-ms 1000..600000] [--humanize default|careful|off]');
+    }
+    seen.add(name);
+    if (name === '--target') alias = value;
+    else if (name === '--timeout-ms') timeoutMs = Number(value);
+    else humanizeMode = value;
+  }
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 600_000) {
+    throw new Error('Execution timeout must be 1000..600000 milliseconds');
+  }
+  return { alias, timeoutMs, ...parseHumanizeMode(humanizeMode) };
+}
+
 export async function sessionCommand(args) {
   const [command, id, ...rest] = args;
   if (command === 'start') {
-    let alias;
-    let timeoutMs = 120_000;
-    const options = args.slice(1);
-    const seen = new Set();
-    for (let i = 0; i < options.length; i += 2) {
-      const name = options[i]; const value = options[i + 1];
-      if (!value || seen.has(name) || !['--target', '--timeout-ms'].includes(name)) throw new Error('session start [--target ALIAS] [--timeout-ms 1000..600000]');
-      seen.add(name);
-      if (name === '--target') alias = value;
-      else timeoutMs = Number(value);
-    }
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 600_000) throw new Error('Execution timeout must be 1000..600000 milliseconds');
+    const { alias, timeoutMs, mode, humanize, humanPreset } = parseSessionStartArgs(args.slice(1));
     const target = await resolveTarget(await readConfig(), alias);
     const directory = await mkdtemp(join(tmpdir(), 'cloakhub-session-'));
     const socket = join(directory, 'control.sock');
@@ -162,10 +172,10 @@ export async function sessionCommand(args) {
         child.once('message', message => { clearTimeout(timer); message.ok ? resolve() : reject(new Error(message.error)); });
         child.once('error', error => { clearTimeout(timer); reject(error); });
         child.once('exit', () => { clearTimeout(timer); reject(new Error('Session exited during startup.')); });
-        child.send({ ...target, executionTimeoutMs: timeoutMs });
+        child.send({ ...target, executionTimeoutMs: timeoutMs, humanize, humanPreset, humanizeMode: mode });
       });
       child.disconnect(); child.unref();
-      console.log(JSON.stringify({ ok: true, session: socket, executionTimeoutMs: timeoutMs, ...target.metadata }));
+      console.log(JSON.stringify({ ok: true, session: socket, executionTimeoutMs: timeoutMs, humanize: mode, ...target.metadata }));
     } catch (error) { child.kill(); await rm(directory, { recursive: true, force: true }); throw error; }
     return;
   }
@@ -227,7 +237,7 @@ async function worker(socketPath, target) {
         const reply = value => socket.end(JSON.stringify(value) + '\n');
         if (!isRecord(message)) return reply({ ok: false, error: 'Invalid request' });
         if (message.command === 'end') { reply({ ok: true }); return stop(); }
-        if (message.command === 'status') return reply({ ok: true, ...execute.status(), ...target.metadata });
+        if (message.command === 'status') return reply({ ok: true, humanize: target.humanizeMode ?? 'default', ...execute.status(), ...target.metadata });
         if (message.command !== 'exec' || typeof message.source !== 'string' || message.source.length > LIMIT) return reply({ ok: false, error: 'Invalid command' });
         if (running) return reply({ ok: false, error: 'Session busy; do not replay an active operation.' });
         running = true; clearTimeout(idle);
@@ -242,7 +252,7 @@ async function worker(socketPath, target) {
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
     arm(); process.send?.({ ok: true });
     await new Promise(() => {});
-  });
+  }, { humanize: target.humanize ?? true, humanPreset: target.humanPreset ?? 'default' });
 }
 if (process.argv[2] === 'worker') {
   process.once('message', target => worker(process.argv[3], target).catch(async error => {

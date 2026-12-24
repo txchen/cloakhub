@@ -80,10 +80,10 @@ callbacks never run, and timers are throttled (a 50 ms interval ran twice per se
 | Works in a background tab | Needs `bringToFront()` |
 | --- | --- |
 | `goto`, `reload` | `click`, `dblclick`, `hover`, `check`, `tap`, `dragTo` |
-| `observe`, aria snapshots, `captureResponses`, `detectChallenge` | `scrollIntoViewIfNeeded`, `locator.screenshot` |
-| `fill`, `pressSequentially`, `selectOption`, `dispatchEvent` | Lazy loading, infinite scroll, `IntersectionObserver` |
-| Full-page `page.screenshot` | CSS animations/transitions that gate the next UI step |
-| Waiting for network responses | Pages that pause or skip rendering while hidden |
+| `observe`, aria snapshots, `captureResponses`, `detectChallenge` | `fill`, `pressSequentially`, `selectOption` (under default humanization) |
+| `fill`, `pressSequentially`, `selectOption`, `dispatchEvent` (`--humanize off` only) | `scrollIntoViewIfNeeded`, `locator.screenshot` |
+| Full-page `page.screenshot` | Lazy loading, infinite scroll, `IntersectionObserver` |
+| Waiting for network responses | CSS animations/transitions or pages that pause rendering while hidden |
 
 Observed: `click`, `hover`, and `scrollIntoViewIfNeeded` timed out; the left column
 worked. The other pointer actions follow from Playwright's actionability rules. These are
@@ -119,9 +119,14 @@ whether the tab is in the background and whether the data is already in a networ
 
 ## Rich text editors
 
-Editors such as Draft.js, Lexical, or ProseMirror may ignore `fill`. Click the editor,
-then try `page.keyboard.insertText(text)`; if the editor still does not update its
-model, dispatch a paste (page-visible):
+With default humanization, `editor.fill(text)`, `editor.pressSequentially(text)`, and
+`page.keyboard.type(text)` click to focus and type key by key (including `contenteditable`
+elements). On strict behavioral sites, prefer those humanized actions on a foreground tab
+over instant `insertText` or direct DOM/selection manipulation.
+
+Only if an editor (such as Draft.js, Lexical, or ProseMirror) ignores humanized typing,
+click the editor and try `page.keyboard.insertText(text)`, or fall back to dispatching a
+paste (page-visible):
 
 ```js
 await editor.click();
